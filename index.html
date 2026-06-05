@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>🎤 Surveillance Décibels — Discord Bot</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', sans-serif; background: #1a1a2e; color: #eee; min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 30px 20px; }
+  h1 { color: #7289da; margin-bottom: 6px; font-size: 1.6rem; }
+  p.sub { color: #aaa; margin-bottom: 30px; font-size: 0.9rem; }
+  .card { background: #16213e; border-radius: 12px; padding: 24px; width: 100%; max-width: 500px; margin-bottom: 20px; border: 1px solid #2a2a4a; }
+  .card h2 { font-size: 1rem; color: #7289da; margin-bottom: 16px; }
+  label { display: block; font-size: 0.85rem; color: #aaa; margin-bottom: 4px; margin-top: 12px; }
+  input, select { width: 100%; padding: 9px 12px; border-radius: 8px; border: 1px solid #333; background: #0f3460; color: #fff; font-size: 0.9rem; }
+  input:focus, select:focus { outline: none; border-color: #7289da; }
+  button { margin-top: 16px; width: 100%; padding: 11px; border-radius: 8px; border: none; font-size: 0.95rem; font-weight: bold; cursor: pointer; transition: background 0.2s; }
+  .btn-start { background: #57f287; color: #111; }
+  .btn-start:hover { background: #3fc76a; }
+  .btn-stop { background: #ed4245; color: #fff; }
+  .btn-stop:hover { background: #c03537; }
+  .meter-wrap { margin-top: 20px; }
+  .meter-label { font-size: 0.85rem; color: #aaa; margin-bottom: 6px; display: flex; justify-content: space-between; }
+  .meter-bar { height: 18px; background: #0f3460; border-radius: 9px; overflow: hidden; }
+  .meter-fill { height: 100%; width: 0%; border-radius: 9px; transition: width 0.1s, background 0.1s; background: #57f287; }
+  .db-display { text-align: center; font-size: 2.5rem; font-weight: bold; margin: 12px 0 4px; color: #fff; }
+  .db-unit { text-align: center; font-size: 0.8rem; color: #aaa; }
+  .status { margin-top: 14px; padding: 10px 14px; border-radius: 8px; font-size: 0.85rem; text-align: center; background: #0f3460; color: #aaa; }
+  .status.ok { background: #1a3a1a; color: #57f287; }
+  .status.warn { background: #3a1a1a; color: #ed4245; }
+  .status.info { background: #1a2a3a; color: #7289da; }
+  .log { margin-top: 10px; max-height: 160px; overflow-y: auto; background: #0a0a1a; border-radius: 8px; padding: 10px; font-size: 0.78rem; color: #888; }
+  .log div { border-bottom: 1px solid #1a1a2e; padding: 3px 0; }
+  .log div.alert { color: #ed4245; }
+  .log div.good { color: #57f287; }
+</style>
+</head>
+<body>
+
+<h1>🎤 Surveillance Décibels</h1>
+<p class="sub">Page web liée au bot Discord — détection audio en temps réel</p>
+
+<!-- CONFIG -->
+<div class="card">
+  <h2>⚙️ Configuration</h2>
+
+  <label>URL du bot (Render / localhost)</label>
+  <input type="text" id="botUrl" placeholder="https://ton-bot.onrender.com" value="http://localhost:3000">
+
+  <label>Mode de surveillance</label>
+  <select id="mode">
+    <option value="channel">🔊 Salon vocal entier (!spectatevoc) — kick si dépasse</option>
+    <option value="user">👤 Utilisateur spécifique (!spectatevocuser) — mute/unmute</option>
+  </select>
+
+  <label>Guild ID (ID du serveur Discord)</label>
+  <input type="text" id="guildId" placeholder="123456789012345678">
+
+  <div id="channelFields">
+    <label>Channel ID (ID du salon vocal)</label>
+    <input type="text" id="channelId" placeholder="123456789012345678">
+  </div>
+
+  <div id="userFields" style="display:none;">
+    <label>User ID (ID de l'utilisateur à surveiller)</label>
+    <input type="text" id="userId" placeholder="123456789012345678">
+  </div>
+
+  <label>Seuil de décibels (dB) — même valeur que dans la commande</label>
+  <input type="number" id="threshold" value="80" min="30" max="130">
+
+  <button class="btn-start" id="btnStart" onclick="startSurveillance()">▶️ Démarrer la surveillance</button>
+  <button class="btn-stop" id="btnStop" onclick="stopSurveillance()" style="display:none;">⏹️ Arrêter</button>
+</div>
+
+<!-- METER -->
+<div class="card" id="meterCard" style="display:none;">
+  <h2>📊 Niveau audio en temps réel</h2>
+  <div class="db-display" id="dbDisplay">—</div>
+  <div class="db-unit">décibels (dB)</div>
+  <div class="meter-wrap">
+    <div class="meter-label"><span>Silence</span><span id="thresholdLabel">Seuil: 80 dB</span><span>Max</span></div>
+    <div class="meter-bar"><div class="meter-fill" id="meterFill"></div></div>
+  </div>
+  <div class="status info" id="statusMsg">En attente de données audio...</div>
+  <div class="log" id="logBox"></div>
+</div>
+
+<script>
+let audioCtx = null;
+let analyser = null;
+let stream = null;
+let animFrame = null;
+let alertCooldown = false;
+let running = false;
+
+document.getElementById('mode').addEventListener('change', function() {
+  const isChannel = this.value === 'channel';
+  document.getElementById('channelFields').style.display = isChannel ? 'block' : 'none';
+  document.getElementById('userFields').style.display = isChannel ? 'none' : 'block';
+});
+
+async function startSurveillance() {
+  const botUrl = document.getElementById('botUrl').value.trim().replace(/\/$/, '');
+  const guildId = document.getElementById('guildId').value.trim();
+  const mode = document.getElementById('mode').value;
+  const threshold = parseInt(document.getElementById('threshold').value);
+  const channelId = document.getElementById('channelId').value.trim();
+  const userId = document.getElementById('userId').value.trim();
+
+  if (!botUrl || !guildId) return alert('❌ Remplis au moins l\'URL du bot et le Guild ID.');
+  if (mode === 'channel' && !channelId) return alert('❌ Fournis le Channel ID.');
+  if (mode === 'user' && !userId) return alert('❌ Fournis le User ID.');
+
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch(e) {
+    return alert('❌ Accès au microphone refusé : ' + e.message);
+  }
+
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 256;
+  analyser.smoothingTimeConstant = 0.3;
+  const source = audioCtx.createMediaStreamSource(stream);
+  source.connect(analyser);
+
+  running = true;
+  document.getElementById('btnStart').style.display = 'none';
+  document.getElementById('btnStop').style.display = 'block';
+  document.getElementById('meterCard').style.display = 'block';
+  document.getElementById('thresholdLabel').textContent = `Seuil: ${threshold} dB`;
+
+  addLog(`▶️ Surveillance démarrée (mode: ${mode}, seuil: ${threshold} dB)`, 'good');
+
+  const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+  function loop() {
+    if (!running) return;
+    animFrame = requestAnimationFrame(loop);
+
+    analyser.getByteFrequencyData(dataArray);
+    const avg = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
+
+    // Convertir amplitude (0-255) → dB simulé (30-110 dB)
+    const db = Math.round(30 + (avg / 255) * 80);
+
+    document.getElementById('dbDisplay').textContent = db;
+    const pct = Math.min(100, Math.max(0, ((db - 30) / 80) * 100));
+    const fill = document.getElementById('meterFill');
+    fill.style.width = pct + '%';
+    fill.style.background = db >= threshold ? '#ed4245' : db >= threshold - 10 ? '#fee75c' : '#57f287';
+
+    const statusEl = document.getElementById('statusMsg');
+    if (db >= threshold) {
+      statusEl.className = 'status warn';
+      statusEl.textContent = `⚠️ Seuil dépassé ! ${db} dB (seuil: ${threshold} dB)`;
+
+      if (!alertCooldown) {
+        alertCooldown = true;
+        sendAlert(botUrl, guildId, channelId, userId, db, mode, threshold);
+        setTimeout(() => { alertCooldown = false; }, 3000); // cooldown 3s
+      }
+    } else {
+      statusEl.className = 'status ok';
+      statusEl.textContent = `✅ Niveau normal : ${db} dB`;
+
+      // Si mode user et en dessous du seuil, envoyer unmute
+      if (mode === 'user' && !alertCooldown) {
+        alertCooldown = true;
+        sendAlert(botUrl, guildId, channelId, userId, db, mode, threshold);
+        setTimeout(() => { alertCooldown = false; }, 3000);
+      }
+    }
+  }
+
+  loop();
+}
+
+function stopSurveillance() {
+  running = false;
+  if (animFrame) cancelAnimationFrame(animFrame);
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (audioCtx) audioCtx.close();
+  alertCooldown = false;
+
+  document.getElementById('btnStart').style.display = 'block';
+  document.getElementById('btnStop').style.display = 'none';
+  document.getElementById('statusMsg').className = 'status info';
+  document.getElementById('statusMsg').textContent = '⏹️ Surveillance arrêtée.';
+  addLog('⏹️ Surveillance arrêtée.', '');
+}
+
+async function sendAlert(botUrl, guildId, channelId, userId, db, mode, threshold) {
+  const body = {
+    guildId,
+    channelId: channelId || null,
+    userId: userId || null,
+    db,
+    type: mode,
+    threshold,
+  };
+
+  try {
+    const res = await fetch(`${botUrl}/alert`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+
+    if (data.status === 'kicked') addLog(`🔇 ${userId} expulsé de la vocale (${db} dB)`, 'alert');
+    else if (data.status === 'muted') addLog(`🔇 ${userId} muté (${db} dB)`, 'alert');
+    else if (data.status === 'unmuted') addLog(`🔊 ${userId} démuté (${db} dB)`, 'good');
+    else if (data.status === 'ignored') {} // silencieux
+    else addLog(`📡 Réponse bot: ${JSON.stringify(data)}`, '');
+  } catch(e) {
+    addLog(`❌ Erreur connexion bot: ${e.message}`, 'alert');
+  }
+}
+
+function addLog(msg, cls) {
+  const box = document.getElementById('logBox');
+  const d = document.createElement('div');
+  d.className = cls;
+  const now = new Date().toLocaleTimeString('fr-FR');
+  d.textContent = `[${now}] ${msg}`;
+  box.appendChild(d);
+  box.scrollTop = box.scrollHeight;
+}
+</script>
+
+</body>
+</html>
